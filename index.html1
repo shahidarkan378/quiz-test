@@ -1,0 +1,2619 @@
+<!DOCTYPE html>
+<html lang="en"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QuizFlow — 100-Question MCQ Test Portal</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    .palette-grid::-webkit-scrollbar { width: 6px; }
+    .palette-grid::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.fixed{position:fixed}.sticky{position:sticky}.bottom-5{bottom:1.25rem}.right-5{right:1.25rem}.top-0{top:0px}.z-30{z-index:30}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.mb-2{margin-bottom:0.5rem}.mb-6{margin-bottom:1.5rem}.mt-1{margin-top:0.25rem}.mt-2{margin-top:0.5rem}.flex{display:flex}.grid{display:grid}.hidden{display:none}.h-9{height:2.25rem}.max-h-96{max-height:24rem}.min-h-screen{min-height:100vh}.w-9{width:2.25rem}.w-full{width:100%}.max-w-7xl{max-width:80rem}.max-w-4xl{max-width:56rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-center{align-items:center}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.gap-5{gap:1.25rem}.gap-1\.5{gap:0.375rem}.space-y-2\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.625rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.625rem * var(--tw-space-y-reverse))}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.overflow-y-auto{overflow-y:auto}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.rounded-2xl{border-radius:1rem}.rounded-full{border-radius:9999px}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-slate-200{--tw-border-opacity:1;border-color:rgb(226 232 240 / var(--tw-border-opacity, 1))}.border-slate-100{--tw-border-opacity:1;border-color:rgb(241 245 249 / var(--tw-border-opacity, 1))}.border-slate-300{--tw-border-opacity:1;border-color:rgb(203 213 225 / var(--tw-border-opacity, 1))}.border-indigo-400{--tw-border-opacity:1;border-color:rgb(129 140 248 / var(--tw-border-opacity, 1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105 / var(--tw-bg-opacity, 1))}.bg-indigo-50{--tw-bg-opacity:1;background-color:rgb(238 242 255 / var(--tw-bg-opacity, 1))}.bg-indigo-600{--tw-bg-opacity:1;background-color:rgb(79 70 229 / var(--tw-bg-opacity, 1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.bg-slate-50{--tw-bg-opacity:1;background-color:rgb(248 250 252 / var(--tw-bg-opacity, 1))}.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.bg-sky-600{--tw-bg-opacity:1;background-color:rgb(2 132 199 / var(--tw-bg-opacity, 1))}.p-6{padding:1.5rem}.p-3{padding:0.75rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-4{padding-top:1rem;padding-bottom:1rem}.py-6{padding-top:1.5rem;padding-bottom:1.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.pt-2{padding-top:0.5rem}.pb-3{padding-bottom:0.75rem}.pr-1{padding-right:0.25rem}.text-left{text-align:left}.text-center{text-align:center}.text-\[11px\]{font-size:11px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.text-2xl{font-size:1.5rem;line-height:2rem}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.leading-tight{line-height:1.25}.text-indigo-700{--tw-text-opacity:1;color:rgb(67 56 202 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.text-slate-800{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.text-indigo-600{--tw-text-opacity:1;color:rgb(79 70 229 / var(--tw-text-opacity, 1))}.text-red-600{--tw-text-opacity:1;color:rgb(220 38 38 / var(--tw-text-opacity, 1))}.text-sky-600{--tw-text-opacity:1;color:rgb(2 132 199 / var(--tw-text-opacity, 1))}.opacity-80{opacity:0.8}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.hover\:bg-emerald-700:hover{--tw-bg-opacity:1;background-color:rgb(4 120 87 / var(--tw-bg-opacity, 1))}.hover\:bg-indigo-100:hover{--tw-bg-opacity:1;background-color:rgb(224 231 255 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-200:hover{--tw-bg-opacity:1;background-color:rgb(226 232 240 / var(--tw-bg-opacity, 1))}.hover\:bg-indigo-700:hover{--tw-bg-opacity:1;background-color:rgb(67 56 202 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-100:hover{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.hover\:bg-indigo-50:hover{--tw-bg-opacity:1;background-color:rgb(238 242 255 / var(--tw-bg-opacity, 1))}.hover\:bg-sky-700:hover{--tw-bg-opacity:1;background-color:rgb(3 105 161 / var(--tw-bg-opacity, 1))}.hover\:underline:hover{-webkit-text-decoration-line:underline;text-decoration-line:underline}.hover\:shadow-md:hover{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.focus\:ring-2:focus{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.focus\:ring-indigo-500:focus{--tw-ring-opacity:1;--tw-ring-color:rgb(99 102 241 / var(--tw-ring-opacity, 1))}.group:hover .group-hover\:bg-indigo-700{--tw-bg-opacity:1;background-color:rgb(67 56 202 / var(--tw-bg-opacity, 1))}@media (min-width: 768px){.md\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}}@media (min-width: 1024px){.lg\:col-span-3{grid-column:span 3 / span 3}.lg\:col-span-9{grid-column:span 9 / span 9}.lg\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}}</style></head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+
+  <!-- Top Navigation Bar -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <button onclick="goHome()" class="flex items-center gap-2.5 text-left group">
+        <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-lg shadow-sm group-hover:bg-indigo-700 transition">Q</div>
+        <div>
+          <h1 class="text-base font-bold text-slate-900 leading-tight">QuizFlow Portal</h1>
+          <p class="text-[11px] text-slate-500">Cloud-Connected MCQ Exam &amp; Live Sheet Sync</p>
+        </div>
+      </button>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button onclick="switchMode('student')" id="nav-student" class="px-3.5 py-1.5 rounded-lg text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+          Student Mode
+        </button>
+        <button onclick="switchMode('admin')" id="nav-admin" class="px-3.5 py-1.5 rounded-lg text-sm font-semibold bg-indigo-600 text-white shadow-sm transition">
+          Teacher / Admin
+        </button>
+        <button onclick="downloadSite()" class="px-3.5 py-1.5 rounded-lg text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm transition">
+          ↓ Download Site
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main id="app-root" class="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+        <div class="grid lg:grid-cols-12 gap-5">
+          <aside class="lg:col-span-3 space-y-3">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2">
+              <div class="flex items-center justify-between">
+                <h3 class="text-sm font-bold text-slate-900">Tests</h3>
+                <button onclick="loadCloudTests(false)" class="text-[11px] font-semibold text-sky-600 hover:underline">↻ Sync Cloud</button>
+              </div>
+              
+        <button onclick="appState.selectedTestId='jmi-d01-100'; render();" class="w-full text-left px-3 py-2.5 rounded-xl text-sm transition bg-indigo-600 text-white font-semibold">
+          <div>JMI D01 — 100 Predicted MCQs</div>
+          <div class="text-[11px] opacity-80">100 questions</div>
+        </button>
+      
+              <button onclick="createNewTest()" class="w-full mt-2 py-2 rounded-xl border border-dashed border-indigo-400 text-indigo-600 text-xs font-semibold hover:bg-indigo-50">+ Create New Test</button>
+            </div>
+          </aside>
+
+          <section class="lg:col-span-9 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <h2 class="text-lg font-bold text-slate-900">JMI D01 — 100 Predicted MCQs</h2>
+              <div class="flex flex-wrap gap-1.5 text-xs">
+                <button onclick="appState.adminTab='questions'; render();" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white">Questions (100)</button>
+                <button onclick="appState.adminTab='bulk'; render();" class="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700">Bulk Import</button>
+                <button onclick="appState.adminTab='results'; render();" class="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700">Results &amp; Sheet</button>
+              </div>
+            </div>
+            
+          <div class="space-y-4">
+            <div class="flex flex-wrap gap-2">
+              <input id="search-q" type="text" value="" oninput="appState.searchQuery=this.value; render();" placeholder="Search questions..." class="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-xl">
+              <button onclick="publishTestToCloud('jmi-d01-100')" class="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 shadow-sm">
+                ☁ Publish Test to Cloud
+              </button>
+            </div>
+            <div class="max-h-96 overflow-y-auto space-y-2 pr-1">
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">1. An object travels around a circular path of radius 7 m and returns to its starting point. What is its total displacement?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 0 m</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-1')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">2. When a card placed over a glass tumbler is flicked quickly, the coin on it falls into the glass due to:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Inertia of rest</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-2')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">3. The area under a velocity–time graph represents:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Displacement</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-3')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">4. A bullet of mass 20 g is fired at 200 m/s from a gun of mass 4 kg. What is the recoil velocity of the gun?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>A</b> — 1 m/s</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-4')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">5. When a force acts perpendicular to the direction of displacement, the work done is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Zero</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-5')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">6. If the speed of a moving body is doubled, its kinetic energy becomes:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Four times</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-6')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">7. What is the SI unit of electrical power?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Watt</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-7')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">8. Two identical bodies are raised to heights h and 3h. The ratio of their gravitational potential energies is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 1:3</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-8')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">9. Where is the value of acceleration due to gravity (g) maximum on Earth?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — At the poles</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-9')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">10. In which medium does sound travel the fastest?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Steel</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-10')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">11. SONAR used in submarines works on the principle of:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Ultrasonic waves</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-11')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">12. If the frequency of a sound wave is 50 Hz, what is its time period?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>A</b> — 0.02 s</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-12')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">13. The laws of reflection hold true for:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>D</b> — All plane and spherical mirrors</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-13')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">14. If the radius of curvature of a spherical mirror is 30 cm, its focal length is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 15 cm</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-14')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">15. Why is a convex mirror used as a rear-view mirror in vehicles?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — It gives a wider field of view and erect images</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-15')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">16. According to Snell's law, the ratio of sine of angle of incidence to sine of angle of refraction is equal to:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Refractive index</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-16')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">17. What is the power of a convex lens of focal length 50 cm?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — +2 D</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-17')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">18. When an object is placed between f and 2f of a convex lens, the image formed is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Real, inverted, and magnified</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-18')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">19. What is the least distance of distinct vision for a normal human eye?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 25 cm</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-19')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">20. Twinkling of stars is primarily caused by:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Atmospheric refraction</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-20')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">21. Which physical quantity has the SI unit Ampere?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Electric current</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-21')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">22. If the length of a wire is doubled without changing its area or material, its resistance:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Doubles</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-22')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">23. Two resistors of 6 Ω and 3 Ω are connected in parallel. Their equivalent resistance is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 2 Ω</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-23')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">24. In a V–I graph (with V on the y-axis and I on the x-axis), the slope represents:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Resistance</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-24')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">25. An electric fuse works on which effect of electric current?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Heating effect</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-25')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">26. 1 kilowatt-hour (kWh) is equal to:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 3.6 × 10^6 J</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-26')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">27. During a short circuit, the current in the circuit:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Increases heavily</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-27')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">28. Outside a bar magnet, magnetic field lines are directed from:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — North to South</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-28')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">29. Which material is most suitable for making the core of an electromagnet?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Soft iron</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-29')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">30. Which rule is used to find the direction of force on a current-carrying conductor in a magnetic field (motor)?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Fleming's left-hand rule</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-30')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">31. An electric motor converts:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Electrical energy to mechanical</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-31')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">32. What are the voltage and frequency of domestic AC supply in India?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 220 V, 50 Hz</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-32')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">33. Which of the following is a renewable source of energy?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Hydroelectric power</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-33')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">34. The energy produced by the Sun is primarily due to:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Nuclear fusion</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-34')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">35. Which subatomic particle carries a negative charge?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Electron</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-35')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">36. Atoms of the same element having the same atomic number but different mass numbers are called:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Isotopes</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-36')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">37. According to Bohr's model, the maximum number of electrons in the M-shell (n = 3) is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 18</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-37')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">38. An element has electronic configuration 2, 8, 2. Which period does it belong to?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Period 3</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-38')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">39. The Modern Periodic Table is based on:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Atomic number</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-39')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">40. As we move from left to right across a period in the periodic table, atomic size generally:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Decreases</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-40')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">41. Which group of elements are known as Noble Gases?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>D</b> — Group 18</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-41')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">42. If an element X has valency 3 and oxygen has valency 2, what is the formula of its oxide?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — X2O3</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-42')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">43. Which property is generally true for ionic compounds?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Conduct electricity in molten state</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-43')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">44. In the balanced equation 2H2 + O2 → 2H2O, the stoichiometric coefficient of O2 is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>A</b> — 1</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-44')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">45. The reaction CaCO3(s) → CaO(s) + CO2(g) is an example of:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Decomposition reaction</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-45')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">46. In the reaction CuO + H2 → Cu + H2O, which substance is the reducing agent?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — H2</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-46')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">47. Acids turn blue litmus paper to:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Red</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-47')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">48. What is the approximate pH of human blood plasma?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 7.4</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-48')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">49. When an acid reacts with a metal, which gas is typically evolved?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Hydrogen</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-49')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">50. What is the chemical name of Baking Soda?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Sodium bicarbonate</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-50')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">51. Which of the following metals is the most reactive?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Potassium</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-51')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">52. Galvanisation is the process of coating iron with a thin layer of:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Zinc</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-52')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">53. Hematite is a major ore of which metal?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Iron</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-53')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">54. Brass is an alloy of:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Copper and Zinc</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-54')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">55. Which allotrope of carbon is a good conductor of electricity?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Graphite</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-55')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">56. Which functional group is present in aldehydes?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — -CHO</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-56')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">57. What is the main by-product obtained during saponification (making of soap)?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Glycerol</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-57')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">58. Which of the following is a synthetic polymer?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Nylon</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-58')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">59. What is the value of Avogadro's number?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>A</b> — 6.022 × 10^23</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-59')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">60. The scattering of a beam of light by colloidal particles is known as:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Tyndall effect</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-60')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">61. Temporary hardness of water is caused by the presence of:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Bicarbonates of Ca/Mg</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-61')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">62. Which gas is primarily responsible for the greenhouse effect?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Carbon dioxide</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-62')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">63. Which natural acid is present in vinegar?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Acetic acid</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-63')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">64. Metallic oxides are generally:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Basic in nature</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-64')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">65. During the electrolysis of water, hydrogen gas is collected at the:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Cathode</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-65')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">66. What is the chemical symbol for Gold?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Au</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-66')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">67. The property of metals by which they can be drawn into thin wires is called:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Ductility</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-67')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">68. If the HCF of two numbers is 6 and their LCM is 72, and one number is 18, what is the other number?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 24</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-68')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">69. Which of the following fractions has a non-terminating repeating decimal expansion?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 1/3</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-69')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">70. What is the remainder when p(x) = x^2 - 3x + 2 is divided by (x - 1)?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>A</b> — 0</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-70')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">71. A pair of linear equations a1x + b1y + c1 = 0 and a2x + b2y + c2 = 0 has a unique solution if:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — a1/a2 ≠ b1/b2</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-71')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">72. What is the point of intersection of x + y = 5 and x - y = 1?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>A</b> — (3, 2)</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-72')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">73. The graph of the equation y = 4 is a straight line parallel to:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — x-axis</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-73')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">74. If the discriminant D = b^2 - 4ac = 0 for a quadratic equation, the roots are:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Real and equal</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-74')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">75. For the quadratic equation 2x^2 - 6x + 4 = 0, what is the sum of its roots?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 3</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-75')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">76. The sum of two numbers is 20 and their product is 96. The numbers are:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 12 and 8</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-76')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">77. A boat goes 12 km/h in still water and the stream flows at 3 km/h. Its downstream speed is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 15 km/h</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-77')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">78. What is the 10th term of the AP: 2, 5, 8, 11, ...?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 29</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-78')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">79. What is the sum of the first 10 natural numbers?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 55</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-79')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">80. If the sides of two similar triangles are in the ratio 2:3, the ratio of their areas is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 4:9</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-80')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">81. Which of the following triplets forms a right-angled triangle?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 3, 4, 5</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-81')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">82. The sum of opposite angles of a cyclic quadrilateral is always:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 180°</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-82')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">83. How many tangents can be drawn to a circle from a point lying outside it?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 2</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-83')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">84. A tangent PQ at a point P of a circle of radius 5 cm meets a line through center O at Q so that OQ = 13 cm. Length of PQ is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 12 cm</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-84')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">85. What is the distance of the point (3, 4) from the origin (0, 0)?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 5</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-85')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">86. What is the midpoint of the line segment joining (2, 4) and (6, 8)?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>A</b> — (4, 6)</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-86')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">87. In which quadrant does the point (-4, 5) lie?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — Quadrant II</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-87')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">88. In a right-angled triangle, if sin θ = 3/5, then cos θ is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>A</b> — 4/5</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-88')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">89. What is the value of sin²θ + cos²θ?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 1</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-89')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">90. What is the value of tan 45° + cos 60°?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 1.5</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-90')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">91. When the shadow of a tower equals its height, the angle of elevation of the Sun is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 45°</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-91')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">92. If the radius of a circle is doubled, its area becomes:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — Four times</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-92')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">93. The area of a sector of a circle of radius r and central angle θ is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>A</b> — (θ/360) × πr²</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-93')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">94. What is the total surface area of a cube of side 5 cm?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 150 cm²</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-94')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">95. If the radius of a cylinder and cone are equal and heights are equal, the ratio of cylinder volume to cone volume is:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 3:1</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-95')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">96. What is the area of a rhombus whose diagonals are 10 cm and 8 cm?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 40 cm²</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-96')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">97. What is the arithmetic mean of the numbers 4, 6, 8, 10, 12?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 8</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-97')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">98. What is the class mark of the class interval 20–30?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>B</b> — 25</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-98')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">99. According to the empirical formula, Mode is equal to:</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>A</b> — 3 Median - 2 Mean</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-99')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">100. A fair single die is thrown once. What is the probability of getting an even number?</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>C</b> — 1/2</p>
+              </div>
+              <button onclick="deleteQuestion('jmi-d01-100', 'q-100')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          </div>
+          </div>
+        
+          </section>
+        </div>
+      </main>
+
+  <!-- Footer -->
+  <footer class="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500">
+    QuizFlow MCQ Test Portal • Auto-saves progress locally • Cloud-synced with Google Sheets
+  </footer>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium text-white bg-slate-900"></div>
+
+  <script>
+    // Your connected Google Apps Script Web App URL
+    const DEFAULT_GOOGLE_SHEET_URL = 'https://script.google.com/macros/s/AKfycbxcAOrlUhh5NbBoCV_qkJBG9xfyi2-YM0rMyybmM91-TQzEnzcMI8OE6r2qokSiCMsN/exec';
+
+    const STORAGE_KEYS = {
+      tests: 'quizflow_tests_v4',
+      results: 'quizflow_results_v4',
+      progress: 'quizflow_progress_v4',
+      sheetUrl: 'quizflow_sheet_url_v4'
+    };
+
+    const OPTION_LABELS = ['A', 'B', 'C', 'D'];
+
+    // Built-in 100 JMI D01 Predicted MCQs
+    const JMI_D01_RAW = [
+      { "question": "An object travels around a circular path of radius 7 m and returns to its starting point. What is its total displacement?", "options": ["44 m", "14 m", "0 m", "22 m"], "answer": "C" },
+      { "question": "When a card placed over a glass tumbler is flicked quickly, the coin on it falls into the glass due to:", "options": ["Inertia of motion", "Inertia of rest", "Conservation of momentum", "Gravitational force"], "answer": "B" },
+      { "question": "The area under a velocity–time graph represents:", "options": ["Acceleration", "Displacement", "Force", "Speed"], "answer": "B" },
+      { "question": "A bullet of mass 20 g is fired at 200 m/s from a gun of mass 4 kg. What is the recoil velocity of the gun?", "options": ["1 m/s", "2 m/s", "0.5 m/s", "4 m/s"], "answer": "A" },
+      { "question": "When a force acts perpendicular to the direction of displacement, the work done is:", "options": ["Maximum", "Positive", "Zero", "Negative"], "answer": "C" },
+      { "question": "If the speed of a moving body is doubled, its kinetic energy becomes:", "options": ["Double", "Four times", "Half", "Eight times"], "answer": "B" },
+      { "question": "What is the SI unit of electrical power?", "options": ["Joule", "Watt", "Volt", "Ampere"], "answer": "B" },
+      { "question": "Two identical bodies are raised to heights h and 3h. The ratio of their gravitational potential energies is:", "options": ["3:1", "1:9", "1:3", "9:1"], "answer": "C" },
+      { "question": "Where is the value of acceleration due to gravity (g) maximum on Earth?", "options": ["At the equator", "At the poles", "At the center of Earth", "At a height of 100 km"], "answer": "B" },
+      { "question": "In which medium does sound travel the fastest?", "options": ["Air", "Water", "Steel", "Vacuum"], "answer": "C" },
+      { "question": "SONAR used in submarines works on the principle of:", "options": ["Infrasonic waves", "Ultrasonic waves", "Microwaves", "X-rays"], "answer": "B" },
+      { "question": "If the frequency of a sound wave is 50 Hz, what is its time period?", "options": ["0.02 s", "0.2 s", "2 s", "50 s"], "answer": "A" },
+      { "question": "The laws of reflection hold true for:", "options": ["Plane mirrors only", "Concave mirrors only", "Convex mirrors only", "All plane and spherical mirrors"], "answer": "D" },
+      { "question": "If the radius of curvature of a spherical mirror is 30 cm, its focal length is:", "options": ["60 cm", "15 cm", "30 cm", "10 cm"], "answer": "B" },
+      { "question": "Why is a convex mirror used as a rear-view mirror in vehicles?", "options": ["It forms inverted images", "It gives a wider field of view and erect images", "It magnifies distant objects", "It absorbs headlight glare"], "answer": "B" },
+      { "question": "According to Snell's law, the ratio of sine of angle of incidence to sine of angle of refraction is equal to:", "options": ["Speed of light", "Refractive index", "Focal length", "Power of lens"], "answer": "B" },
+      { "question": "What is the power of a convex lens of focal length 50 cm?", "options": ["-2 D", "+2 D", "+0.5 D", "-0.5 D"], "answer": "B" },
+      { "question": "When an object is placed between f and 2f of a convex lens, the image formed is:", "options": ["Virtual and erect", "Real, inverted, and magnified", "Real and diminished", "At the focus"], "answer": "B" },
+      { "question": "What is the least distance of distinct vision for a normal human eye?", "options": ["25 m", "2.5 cm", "25 cm", "Infinity"], "answer": "C" },
+      { "question": "Twinkling of stars is primarily caused by:", "options": ["Dispersion of light", "Scattering of light", "Atmospheric refraction", "Total internal reflection"], "answer": "C" },
+      { "question": "Which physical quantity has the SI unit Ampere?", "options": ["Electric charge", "Electric current", "Potential difference", "Resistance"], "answer": "B" },
+      { "question": "If the length of a wire is doubled without changing its area or material, its resistance:", "options": ["Becomes half", "Doubles", "Becomes four times", "Remains unchanged"], "answer": "B" },
+      { "question": "Two resistors of 6 Ω and 3 Ω are connected in parallel. Their equivalent resistance is:", "options": ["9 Ω", "2 Ω", "4.5 Ω", "1 Ω"], "answer": "B" },
+      { "question": "In a V–I graph (with V on the y-axis and I on the x-axis), the slope represents:", "options": ["Power", "Charge", "Resistance", "Conductance"], "answer": "C" },
+      { "question": "An electric fuse works on which effect of electric current?", "options": ["Magnetic effect", "Chemical effect", "Heating effect", "Photoelectric effect"], "answer": "C" },
+      { "question": "1 kilowatt-hour (kWh) is equal to:", "options": ["3.6 × 10^5 J", "3.6 × 10^6 J", "3.6 × 10^3 J", "1000 J"], "answer": "B" },
+      { "question": "During a short circuit, the current in the circuit:", "options": ["Becomes zero", "Decreases slightly", "Increases heavily", "Remains constant"], "answer": "C" },
+      { "question": "Outside a bar magnet, magnetic field lines are directed from:", "options": ["South to North", "North to South", "East to West", "Center to ends"], "answer": "B" },
+      { "question": "Which material is most suitable for making the core of an electromagnet?", "options": ["Steel", "Soft iron", "Copper", "Aluminium"], "answer": "B" },
+      { "question": "Which rule is used to find the direction of force on a current-carrying conductor in a magnetic field (motor)?", "options": ["Ohm's law", "Fleming's left-hand rule", "Fleming's right-hand rule", "Maxwell's corkscrew rule"], "answer": "B" },
+      { "question": "An electric motor converts:", "options": ["Mechanical energy to electrical", "Electrical energy to mechanical", "Heat energy to electrical", "Chemical energy to mechanical"], "answer": "B" },
+      { "question": "What are the voltage and frequency of domestic AC supply in India?", "options": ["110 V, 60 Hz", "220 V, 50 Hz", "240 V, 60 Hz", "120 V, 50 Hz"], "answer": "B" },
+      { "question": "Which of the following is a renewable source of energy?", "options": ["Coal", "Petroleum", "Hydroelectric power", "Natural gas"], "answer": "C" },
+      { "question": "The energy produced by the Sun is primarily due to:", "options": ["Nuclear fission", "Nuclear fusion", "Combustion of coal", "Radioactive decay"], "answer": "B" },
+      { "question": "Which subatomic particle carries a negative charge?", "options": ["Proton", "Neutron", "Electron", "Positron"], "answer": "C" },
+      { "question": "Atoms of the same element having the same atomic number but different mass numbers are called:", "options": ["Isobars", "Isotopes", "Isotones", "Isomers"], "answer": "B" },
+      { "question": "According to Bohr's model, the maximum number of electrons in the M-shell (n = 3) is:", "options": ["2", "8", "18", "32"], "answer": "C" },
+      { "question": "An element has electronic configuration 2, 8, 2. Which period does it belong to?", "options": ["Period 2", "Period 3", "Period 4", "Period 1"], "answer": "B" },
+      { "question": "The Modern Periodic Table is based on:", "options": ["Atomic mass", "Atomic number", "Mass number", "Valency"], "answer": "B" },
+      { "question": "As we move from left to right across a period in the periodic table, atomic size generally:", "options": ["Increases", "Decreases", "Remains constant", "First increases then decreases"], "answer": "B" },
+      { "question": "Which group of elements are known as Noble Gases?", "options": ["Group 1", "Group 2", "Group 17", "Group 18"], "answer": "D" },
+      { "question": "If an element X has valency 3 and oxygen has valency 2, what is the formula of its oxide?", "options": ["XO", "X2O3", "X3O2", "XO2"], "answer": "B" },
+      { "question": "Which property is generally true for ionic compounds?", "options": ["Low melting point", "Insoluble in water", "Conduct electricity in molten state", "Exist as gases at room temp"], "answer": "C" },
+      { "question": "In the balanced equation 2H2 + O2 → 2H2O, the stoichiometric coefficient of O2 is:", "options": ["1", "2", "3", "4"], "answer": "A" },
+      { "question": "The reaction CaCO3(s) → CaO(s) + CO2(g) is an example of:", "options": ["Combination reaction", "Decomposition reaction", "Displacement reaction", "Double displacement"], "answer": "B" },
+      { "question": "In the reaction CuO + H2 → Cu + H2O, which substance is the reducing agent?", "options": ["CuO", "H2", "Cu", "H2O"], "answer": "B" },
+      { "question": "Acids turn blue litmus paper to:", "options": ["Green", "Yellow", "Red", "Colourless"], "answer": "C" },
+      { "question": "What is the approximate pH of human blood plasma?", "options": ["2.0", "5.5", "7.4", "9.8"], "answer": "C" },
+      { "question": "When an acid reacts with a metal, which gas is typically evolved?", "options": ["Oxygen", "Carbon dioxide", "Hydrogen", "Nitrogen"], "answer": "C" },
+      { "question": "What is the chemical name of Baking Soda?", "options": ["Sodium carbonate", "Sodium bicarbonate", "Calcium carbonate", "Calcium oxychloride"], "answer": "B" },
+      { "question": "Which of the following metals is the most reactive?", "options": ["Iron", "Copper", "Potassium", "Gold"], "answer": "C" },
+      { "question": "Galvanisation is the process of coating iron with a thin layer of:", "options": ["Copper", "Zinc", "Tin", "Silver"], "answer": "B" },
+      { "question": "Hematite is a major ore of which metal?", "options": ["Aluminium", "Copper", "Iron", "Zinc"], "answer": "C" },
+      { "question": "Brass is an alloy of:", "options": ["Copper and Tin", "Copper and Zinc", "Iron and Carbon", "Lead and Tin"], "answer": "B" },
+      { "question": "Which allotrope of carbon is a good conductor of electricity?", "options": ["Diamond", "Graphite", "Coal", "Fullerene (C60) insulator"], "answer": "B" },
+      { "question": "Which functional group is present in aldehydes?", "options": ["-OH", "-CHO", "-COOH", "-CO-"], "answer": "B" },
+      { "question": "What is the main by-product obtained during saponification (making of soap)?", "options": ["Methanol", "Glycerol", "Acetic acid", "Acetone"], "answer": "B" },
+      { "question": "Which of the following is a synthetic polymer?", "options": ["Glucose", "Nylon", "Water", "Sodium chloride"], "answer": "B" },
+      { "question": "What is the value of Avogadro's number?", "options": ["6.022 × 10^23", "6.022 × 10^22", "3.0 × 10^8", "9.8 × 10^23"], "answer": "A" },
+      { "question": "The scattering of a beam of light by colloidal particles is known as:", "options": ["Brownian motion", "Tyndall effect", "Osmosis", "Diffusion"], "answer": "B" },
+      { "question": "Temporary hardness of water is caused by the presence of:", "options": ["Sulphates of Ca/Mg", "Chlorides of Ca/Mg", "Bicarbonates of Ca/Mg", "Nitrates of Na/K"], "answer": "C" },
+      { "question": "Which gas is primarily responsible for the greenhouse effect?", "options": ["Oxygen", "Nitrogen", "Carbon dioxide", "Argon"], "answer": "C" },
+      { "question": "Which natural acid is present in vinegar?", "options": ["Citric acid", "Acetic acid", "Oxalic acid", "Tartaric acid"], "answer": "B" },
+      { "question": "Metallic oxides are generally:", "options": ["Acidic in nature", "Basic in nature", "Neutral in nature", "Inert"], "answer": "B" },
+      { "question": "During the electrolysis of water, hydrogen gas is collected at the:", "options": ["Anode", "Cathode", "Both electrodes", "Bottom of cell"], "answer": "B" },
+      { "question": "What is the chemical symbol for Gold?", "options": ["Ag", "Gd", "Au", "Go"], "answer": "C" },
+      { "question": "The property of metals by which they can be drawn into thin wires is called:", "options": ["Malleability", "Ductility", "Sonority", "Conductivity"], "answer": "B" },
+      { "question": "If the HCF of two numbers is 6 and their LCM is 72, and one number is 18, what is the other number?", "options": ["12", "24", "36", "48"], "answer": "B" },
+      { "question": "Which of the following fractions has a non-terminating repeating decimal expansion?", "options": ["1/2", "3/8", "1/3", "7/20"], "answer": "C" },
+      { "question": "What is the remainder when p(x) = x^2 - 3x + 2 is divided by (x - 1)?", "options": ["0", "1", "2", "-1"], "answer": "A" },
+      { "question": "A pair of linear equations a1x + b1y + c1 = 0 and a2x + b2y + c2 = 0 has a unique solution if:", "options": ["a1/a2 = b1/b2", "a1/a2 ≠ b1/b2", "a1/a2 = b1/b2 = c1/c2", "a1 = b1 = 0"], "answer": "B" },
+      { "question": "What is the point of intersection of x + y = 5 and x - y = 1?", "options": ["(3, 2)", "(2, 3)", "(4, 1)", "(1, 4)"], "answer": "A" },
+      { "question": "The graph of the equation y = 4 is a straight line parallel to:", "options": ["y-axis", "x-axis", "Line y = x", "Origin only"], "answer": "B" },
+      { "question": "If the discriminant D = b^2 - 4ac = 0 for a quadratic equation, the roots are:", "options": ["Real and distinct", "Real and equal", "Imaginary", "Irrational"], "answer": "B" },
+      { "question": "For the quadratic equation 2x^2 - 6x + 4 = 0, what is the sum of its roots?", "options": ["2", "3", "-3", "6"], "answer": "B" },
+      { "question": "The sum of two numbers is 20 and their product is 96. The numbers are:", "options": ["10 and 10", "12 and 8", "14 and 6", "15 and 5"], "answer": "B" },
+      { "question": "A boat goes 12 km/h in still water and the stream flows at 3 km/h. Its downstream speed is:", "options": ["9 km/h", "12 km/h", "15 km/h", "36 km/h"], "answer": "C" },
+      { "question": "What is the 10th term of the AP: 2, 5, 8, 11, ...?", "options": ["26", "29", "32", "35"], "answer": "B" },
+      { "question": "What is the sum of the first 10 natural numbers?", "options": ["45", "50", "55", "60"], "answer": "C" },
+      { "question": "If the sides of two similar triangles are in the ratio 2:3, the ratio of their areas is:", "options": ["2:3", "4:9", "8:27", "√2:√3"], "answer": "B" },
+      { "question": "Which of the following triplets forms a right-angled triangle?", "options": ["2, 3, 4", "3, 4, 5", "4, 5, 6", "5, 6, 7"], "answer": "B" },
+      { "question": "The sum of opposite angles of a cyclic quadrilateral is always:", "options": ["90°", "180°", "270°", "360°"], "answer": "B" },
+      { "question": "How many tangents can be drawn to a circle from a point lying outside it?", "options": ["0", "1", "2", "Infinite"], "answer": "C" },
+      { "question": "A tangent PQ at a point P of a circle of radius 5 cm meets a line through center O at Q so that OQ = 13 cm. Length of PQ is:", "options": ["8 cm", "12 cm", "10 cm", "14 cm"], "answer": "B" },
+      { "question": "What is the distance of the point (3, 4) from the origin (0, 0)?", "options": ["3", "4", "5", "7"], "answer": "C" },
+      { "question": "What is the midpoint of the line segment joining (2, 4) and (6, 8)?", "options": ["(4, 6)", "(8, 12)", "(3, 5)", "(2, 2)"], "answer": "A" },
+      { "question": "In which quadrant does the point (-4, 5) lie?", "options": ["Quadrant I", "Quadrant II", "Quadrant III", "Quadrant IV"], "answer": "B" },
+      { "question": "In a right-angled triangle, if sin θ = 3/5, then cos θ is:", "options": ["4/5", "3/4", "5/3", "5/4"], "answer": "A" },
+      { "question": "What is the value of sin²θ + cos²θ?", "options": ["0", "1", "2", "-1"], "answer": "B" },
+      { "question": "What is the value of tan 45° + cos 60°?", "options": ["1", "1.5", "2", "0.5"], "answer": "B" },
+      { "question": "When the shadow of a tower equals its height, the angle of elevation of the Sun is:", "options": ["30°", "45°", "60°", "90°"], "answer": "B" },
+      { "question": "If the radius of a circle is doubled, its area becomes:", "options": ["Double", "Three times", "Four times", "Eight times"], "answer": "C" },
+      { "question": "The area of a sector of a circle of radius r and central angle θ is:", "options": ["(θ/360) × πr²", "(θ/180) × πr", "πr²", "2πr"], "answer": "A" },
+      { "question": "What is the total surface area of a cube of side 5 cm?", "options": ["100 cm²", "125 cm²", "150 cm²", "75 cm²"], "answer": "C" },
+      { "question": "If the radius of a cylinder and cone are equal and heights are equal, the ratio of cylinder volume to cone volume is:", "options": ["1:3", "3:1", "1:2", "2:1"], "answer": "B" },
+      { "question": "What is the area of a rhombus whose diagonals are 10 cm and 8 cm?", "options": ["80 cm²", "40 cm²", "20 cm²", "36 cm²"], "answer": "B" },
+      { "question": "What is the arithmetic mean of the numbers 4, 6, 8, 10, 12?", "options": ["6", "7", "8", "9"], "answer": "C" },
+      { "question": "What is the class mark of the class interval 20–30?", "options": ["20", "25", "30", "50"], "answer": "B" },
+      { "question": "According to the empirical formula, Mode is equal to:", "options": ["3 Median - 2 Mean", "2 Median - 3 Mean", "3 Mean - 2 Median", "Median + Mean"], "answer": "A" },
+      { "question": "A fair single die is thrown once. What is the probability of getting an even number?", "options": ["1/6", "1/3", "1/2", "2/3"], "answer": "C" }
+    ];
+
+    let timerInterval = null;
+
+    let appState = {
+      mode: 'student', // 'student' | 'admin'
+      view: 'list',    // 'list' | 'exam' | 'result'
+      adminTab: 'questions', // 'questions' | 'bulk' | 'results'
+      selectedTestId: 'jmi-d01-100',
+      activeExam: null,
+      activeResult: null,
+      resultFilter: 'all',
+      paletteFilter: 'all',
+      searchQuery: '',
+      tests: [],
+      results: [],
+      liveResults: [],
+      loadingCloudTests: false,
+      loadingLiveResults: false,
+      sheetUrl: DEFAULT_GOOGLE_SHEET_URL
+    };
+
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = `fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium text-white ${isError ? 'bg-red-600' : 'bg-slate-900'}`;
+      el.classList.remove('hidden');
+      setTimeout(() => el.classList.add('hidden'), 3000);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function getDefaultTests() {
+      return [
+        {
+          id: 'jmi-d01-100',
+          title: 'JMI D01 — 100 Predicted MCQs',
+          durationMinutes: 120,
+          passPercentage: 40,
+          questions: JMI_D01_RAW.map((q, i) => ({
+            id: 'q-' + (i + 1),
+            question: q.question,
+            options: [...q.options],
+            answer: q.answer
+          }))
+        }
+      ];
+    }
+
+    function loadData() {
+      try {
+        const savedTests = JSON.parse(localStorage.getItem(STORAGE_KEYS.tests));
+        appState.tests = Array.isArray(savedTests) && savedTests.length > 0 ? savedTests : getDefaultTests();
+      } catch {
+        appState.tests = getDefaultTests();
+      }
+      if (!appState.tests.some(t => t.id === appState.selectedTestId)) {
+        appState.selectedTestId = appState.tests[0]?.id || null;
+      }
+      try {
+        appState.results = JSON.parse(localStorage.getItem(STORAGE_KEYS.results)) || [];
+      } catch {
+        appState.results = [];
+      }
+      const savedSheet = localStorage.getItem(STORAGE_KEYS.sheetUrl);
+      appState.sheetUrl = savedSheet !== null && savedSheet !== '' ? savedSheet : DEFAULT_GOOGLE_SHEET_URL;
+    }
+
+    function saveData() {
+      localStorage.setItem(STORAGE_KEYS.tests, JSON.stringify(appState.tests));
+      localStorage.setItem(STORAGE_KEYS.results, JSON.stringify(appState.results));
+      localStorage.setItem(STORAGE_KEYS.sheetUrl, appState.sheetUrl || '');
+    }
+
+    function saveProgress() {
+      if (appState.activeExam) {
+        localStorage.setItem(STORAGE_KEYS.progress, JSON.stringify(appState.activeExam));
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.progress);
+      }
+    }
+
+    function loadSavedProgress() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEYS.progress));
+      } catch {
+        return null;
+      }
+    }
+
+    // ---- CLOUD SYNC (GOOGLE SHEETS) ----
+
+    async function loadCloudTests(silent = false) {
+      const url = (appState.sheetUrl || DEFAULT_GOOGLE_SHEET_URL || '').trim();
+      if (!url) return;
+      appState.loadingCloudTests = true;
+      if (!silent) render();
+      try {
+        const res = await fetch(url + '?type=tests&_=' + Date.now());
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const cloudTests = await res.json();
+        if (Array.isArray(cloudTests) && cloudTests.length > 0) {
+          cloudTests.forEach(ct => {
+            if (!ct || !ct.id) return;
+            const idx = appState.tests.findIndex(t => t.id === ct.id);
+            const cleanTest = {
+              id: String(ct.id),
+              title: String(ct.title || 'Untitled Cloud Test'),
+              durationMinutes: Number(ct.durationMinutes) || 120,
+              passPercentage: Number(ct.passPercentage) || 40,
+              questions: Array.isArray(ct.questions) ? ct.questions : []
+            };
+            if (idx >= 0) appState.tests[idx] = cleanTest;
+            else appState.tests.push(cleanTest);
+          });
+          saveData();
+          if (!silent) showToast(`Synced ${cloudTests.length} cloud test(s) from Google Sheet!`);
+        } else if (!silent) {
+          showToast('Connected! No cloud tests found in "Tests" tab yet.');
+        }
+      } catch (e) {
+        if (!silent) showToast('Could not load cloud tests. Check Apps Script deployment.', true);
+      } finally {
+        appState.loadingCloudTests = false;
+        render();
+      }
+    }
+
+    async function publishTestToCloud(testId) {
+      const url = (appState.sheetUrl || DEFAULT_GOOGLE_SHEET_URL || '').trim();
+      if (!url) {
+        showToast('Please set your Google Sheet URL first.', true);
+        return;
+      }
+      const test = appState.tests.find(t => t.id === testId);
+      if (!test) return;
+      if (test.questions.length === 0) {
+        showToast('Add at least 1 question before publishing to cloud.', true);
+        return;
+      }
+      showToast('Publishing test to cloud...');
+      try {
+        await fetch(url, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'saveTest',
+            id: test.id,
+            title: test.title,
+            durationMinutes: test.durationMinutes || 120,
+            passPercentage: test.passPercentage || 40,
+            questions: test.questions
+          })
+        });
+        showToast('☁ Test published to Cloud! All students can now see it.');
+      } catch (e) {
+        showToast('Failed to publish test to cloud.', true);
+      }
+    }
+
+    async function loadLiveResultsFromSheet() {
+      const url = (appState.sheetUrl || DEFAULT_GOOGLE_SHEET_URL || '').trim();
+      if (!url) {
+        showToast('Please set your Google Sheet URL first.', true);
+        return;
+      }
+      appState.loadingLiveResults = true;
+      render();
+      try {
+        const res = await fetch(url + '?type=results&_=' + Date.now());
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const rows = await res.json();
+        appState.liveResults = Array.isArray(rows) ? rows : [];
+        showToast(`Loaded ${appState.liveResults.length} live result(s) from Google Sheet!`);
+      } catch (e) {
+        showToast('Could not load live results. Make sure doGet() is deployed as Anyone.', true);
+      } finally {
+        appState.loadingLiveResults = false;
+        render();
+      }
+    }
+
+    function formatTimer(seconds) {
+      const s = Math.max(0, Math.floor(seconds));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+      return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+    }
+
+    function downloadSite() {
+      const html = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+      const blob = new Blob([html], { type: 'text/html' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'index.html';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Downloaded index.html!');
+    }
+
+    function stopTimer() {
+      if (timerInterval) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+      }
+    }
+
+    function startTimer() {
+      stopTimer();
+      timerInterval = setInterval(() => {
+        if (!appState.activeExam || appState.view !== 'exam') {
+          stopTimer();
+          return;
+        }
+        appState.activeExam.remainingSeconds--;
+        const timerEl = document.getElementById('exam-timer');
+        if (timerEl) {
+          timerEl.textContent = formatTimer(appState.activeExam.remainingSeconds);
+          if (appState.activeExam.remainingSeconds < 300) {
+            timerEl.classList.add('text-red-600');
+          }
+        }
+        if (appState.activeExam.remainingSeconds % 5 === 0) saveProgress();
+        if (appState.activeExam.remainingSeconds <= 0) {
+          stopTimer();
+          submitExam(true);
+        }
+      }, 1000);
+    }
+
+    function goHome() {
+      stopTimer();
+      appState.mode = 'student';
+      appState.view = 'list';
+      render();
+    }
+
+    function switchMode(mode) {
+      stopTimer();
+      appState.mode = mode;
+      appState.view = 'list';
+      render();
+    }
+
+    function startTest(testId) {
+      const test = appState.tests.find(t => t.id === testId);
+      if (!test || test.questions.length === 0) {
+        showToast('This test has no questions yet.', true);
+        return;
+      }
+      const nameInput = document.getElementById('student-name-' + testId);
+      const studentName = (nameInput?.value || '').trim() || 'Student';
+      appState.activeExam = {
+        testId: test.id,
+        studentName,
+        currentIndex: 0,
+        answers: {},
+        marked: {},
+        remainingSeconds: (test.durationMinutes || 120) * 60,
+        startedAt: Date.now()
+      };
+      appState.view = 'exam';
+      appState.paletteFilter = 'all';
+      saveProgress();
+      render();
+      startTimer();
+    }
+
+    function resumeTest() {
+      const saved = loadSavedProgress();
+      if (!saved) return;
+      appState.activeExam = saved;
+      appState.mode = 'student';
+      appState.view = 'exam';
+      render();
+      startTimer();
+    }
+
+    function discardSavedProgress() {
+      localStorage.removeItem(STORAGE_KEYS.progress);
+      render();
+    }
+
+    function selectOption(qIndex, label) {
+      if (!appState.activeExam) return;
+      appState.activeExam.answers[qIndex] = label;
+      saveProgress();
+      render();
+    }
+
+    function toggleMark(qIndex) {
+      if (!appState.activeExam) return;
+      appState.activeExam.marked[qIndex] = !appState.activeExam.marked[qIndex];
+      saveProgress();
+      render();
+    }
+
+    function jumpToQuestion(idx) {
+      if (!appState.activeExam) return;
+      appState.activeExam.currentIndex = idx;
+      saveProgress();
+      render();
+    }
+
+    function clearChoice(qIndex) {
+      if (!appState.activeExam) return;
+      delete appState.activeExam.answers[qIndex];
+      saveProgress();
+      render();
+    }
+
+    async function sendResultToGoogleSheet(result) {
+      const url = (appState.sheetUrl || DEFAULT_GOOGLE_SHEET_URL || '').trim();
+      if (!url) return false;
+      try {
+        await fetch(url, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            studentName: result.studentName,
+            testTitle: result.testTitle,
+            correct: result.correct,
+            incorrect: result.incorrect,
+            unanswered: result.unanswered,
+            total: result.total,
+            percentage: result.percentage,
+            status: result.passed ? 'PASS' : 'FAIL'
+          })
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function submitExam(autoSubmitted = false) {
+      if (!appState.activeExam) return;
+      const test = appState.tests.find(t => t.id === appState.activeExam.testId);
+      if (!test) return;
+
+      const answeredCount = Object.keys(appState.activeExam.answers).length;
+      if (!autoSubmitted && answeredCount < test.questions.length) {
+        const ok = confirm(`You answered ${answeredCount} out of ${test.questions.length} questions. Submit test now?`);
+        if (!ok) return;
+      }
+
+      stopTimer();
+      let correct = 0, incorrect = 0, unanswered = 0;
+      const breakdown = test.questions.map((q, idx) => {
+        const userAns = appState.activeExam.answers[idx] || null;
+        if (!userAns) unanswered++;
+        else if (userAns === q.answer) correct++;
+        else incorrect++;
+        return { question: q.question, options: q.options, correctAnswer: q.answer, userAnswer: userAns };
+      });
+
+      const total = test.questions.length;
+      const percentage = total > 0 ? Math.round((correct / total) * 100) : 0;
+      const result = {
+        id: 'res-' + Date.now(),
+        testId: test.id,
+        testTitle: test.title,
+        studentName: appState.activeExam.studentName,
+        date: new Date().toLocaleString(),
+        correct,
+        incorrect,
+        unanswered,
+        total,
+        percentage,
+        passed: percentage >= (test.passPercentage || 40),
+        breakdown
+      };
+
+      appState.results.unshift(result);
+      appState.activeResult = result;
+      appState.activeExam = null;
+      appState.view = 'result';
+      appState.resultFilter = 'all';
+      localStorage.removeItem(STORAGE_KEYS.progress);
+      saveData();
+      render();
+
+      sendResultToGoogleSheet(result).then(sent => {
+        if (sent) showToast('Score saved & sent to Google Sheet!');
+      });
+    }
+
+    // ---- RENDER FUNCTIONS ----
+
+    function render() {
+      const navStudent = document.getElementById('nav-student');
+      const navAdmin = document.getElementById('nav-admin');
+      if (navStudent && navAdmin) {
+        navStudent.className = appState.mode === 'student'
+          ? 'px-3.5 py-1.5 rounded-lg text-sm font-semibold bg-indigo-600 text-white shadow-sm transition'
+          : 'px-3.5 py-1.5 rounded-lg text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 transition';
+        navAdmin.className = appState.mode === 'admin'
+          ? 'px-3.5 py-1.5 rounded-lg text-sm font-semibold bg-indigo-600 text-white shadow-sm transition'
+          : 'px-3.5 py-1.5 rounded-lg text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 transition';
+      }
+
+      const root = document.getElementById('app-root');
+      if (appState.mode === 'student') {
+        if (appState.view === 'exam') root.innerHTML = renderExamView();
+        else if (appState.view === 'result') root.innerHTML = renderResultView();
+        else root.innerHTML = renderStudentHome();
+      } else {
+        root.innerHTML = renderAdminView();
+      }
+    }
+
+    function renderStudentHome() {
+      const saved = loadSavedProgress();
+      const savedBanner = saved ? `
+        <div class="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-bold text-amber-900">In-Progress Test Saved</p>
+            <p class="text-xs text-amber-700">Student: <b>${escapeHtml(saved.studentName)}</b> • ${Object.keys(saved.answers || {}).length} questions answered • Question #${(saved.currentIndex || 0) + 1}</p>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="discardSavedProgress()" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-amber-300 text-amber-800 hover:bg-amber-100">Discard</button>
+            <button onclick="resumeTest()" class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 shadow-sm">Resume Test →</button>
+          </div>
+        </div>
+      ` : '';
+
+      const cards = appState.tests.map(t => `
+        <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm hover:shadow-md transition flex flex-col justify-between gap-4">
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700">${t.questions.length} Questions</span>
+              <span class="text-xs text-slate-500">⏱ ${t.durationMinutes || 120} mins</span>
+            </div>
+            <h3 class="text-lg font-bold text-slate-900">${escapeHtml(t.title)}</h3>
+            <p class="text-xs text-slate-500 mt-1">Pass mark: ${t.passPercentage || 40}% • Auto-saved progress • Instant answer review</p>
+          </div>
+          <div class="space-y-2.5 pt-2 border-t border-slate-100">
+            <input id="student-name-${t.id}" type="text" placeholder="Enter your full name" class="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <button onclick="startTest('${t.id}')" class="w-full py-2.5 rounded-xl bg-indigo-600 text-white font-semibold text-sm hover:bg-indigo-700 shadow-sm transition">
+              Start Test →
+            </button>
+          </div>
+        </div>
+      `).join('');
+
+      return `
+        <div class="max-w-4xl mx-auto">
+          <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-2xl font-bold text-slate-900">Available Tests</h2>
+              <p class="text-sm text-slate-500">Enter your name and start your exam. Your score is automatically calculated and recorded.</p>
+            </div>
+            <button onclick="loadCloudTests(false)" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition">
+              ${appState.loadingCloudTests ? 'Syncing...' : '↻ Refresh Cloud Tests'}
+            </button>
+          </div>
+          ${savedBanner}
+          <div class="grid md:grid-cols-2 gap-5">${cards}</div>
+        </div>
+      `;
+    }
+
+    function renderExamView() {
+      const test = appState.tests.find(t => t.id === appState.activeExam.testId);
+      if (!test) return '<p>Test not found.</p>';
+      const idx = appState.activeExam.currentIndex;
+      const q = test.questions[idx];
+      const chosen = appState.activeExam.answers[idx];
+      const isMarked = !!appState.activeExam.marked[idx];
+      const answeredCount = Object.keys(appState.activeExam.answers).length;
+      const markedCount = Object.values(appState.activeExam.marked).filter(Boolean).length;
+
+      const paletteButtons = test.questions.map((_, i) => {
+        const ans = appState.activeExam.answers[i];
+        const mk = appState.activeExam.marked[i];
+        if (appState.paletteFilter === 'answered' && !ans) return '';
+        if (appState.paletteFilter === 'unanswered' && ans) return '';
+        if (appState.paletteFilter === 'marked' && !mk) return '';
+
+        let cls = 'bg-slate-100 text-slate-700 hover:bg-slate-200';
+        if (ans) cls = 'bg-emerald-500 text-white hover:bg-emerald-600';
+        if (mk) cls = 'bg-amber-400 text-slate-900 hover:bg-amber-500';
+        if (i === idx) cls += ' ring-2 ring-indigo-600 ring-offset-1 font-bold';
+        return `<button onclick="jumpToQuestion(${i})" class="h-8 rounded-lg text-xs font-medium transition ${cls}">${i + 1}</button>`;
+      }).join('');
+
+      const optionsHtml = q.options.map((opt, oi) => {
+        const label = OPTION_LABELS[oi];
+        const active = chosen === label;
+        return `
+          <button onclick="selectOption(${idx}, '${label}')" class="w-full text-left p-4 rounded-xl border-2 transition flex items-center gap-3 ${active ? 'border-indigo-600 bg-indigo-50 text-indigo-900' : 'border-slate-200 bg-white hover:border-slate-300 text-slate-800'}">
+            <span class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${active ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'}">${label}</span>
+            <span class="text-sm">${escapeHtml(opt)}</span>
+          </button>
+        `;
+      }).join('');
+
+      return `
+        <div class="grid lg:grid-cols-12 gap-5">
+          <div class="lg:col-span-8 space-y-4">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2 shadow-sm">
+              <div>
+                <h2 class="font-bold text-slate-900 text-sm">${escapeHtml(test.title)}</h2>
+                <p class="text-xs text-slate-500">Student: ${escapeHtml(appState.activeExam.studentName)} • Answered ${answeredCount}/${test.questions.length}</p>
+              </div>
+              <div class="flex items-center gap-3">
+                <span id="exam-timer" class="px-3 py-1 rounded-lg bg-slate-100 font-mono text-sm font-bold text-slate-800">${formatTimer(appState.activeExam.remainingSeconds)}</span>
+                <button onclick="submitExam(false)" class="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 shadow-sm">Submit Test</button>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold uppercase tracking-wider text-indigo-600">Question ${idx + 1} of ${test.questions.length}</span>
+                <button onclick="toggleMark(${idx})" class="px-3 py-1 rounded-lg text-xs font-semibold border transition ${isMarked ? 'bg-amber-100 border-amber-300 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'}">
+                  ${isMarked ? '★ Marked for Review' : '☆ Mark for Review'}
+                </button>
+              </div>
+
+              <p class="text-base font-semibold text-slate-900 leading-relaxed">${escapeHtml(q.question)}</p>
+
+              <div class="space-y-2.5">${optionsHtml}</div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                <button onclick="clearChoice(${idx})" class="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:bg-slate-100">Clear Selection</button>
+                <div class="flex gap-2">
+                  <button onclick="jumpToQuestion(${Math.max(0, idx - 1)})" ${idx === 0 ? 'disabled' : ''} class="px-4 py-2 rounded-xl border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40">← Prev</button>
+                  <button onclick="jumpToQuestion(${Math.min(test.questions.length - 1, idx + 1)})" ${idx === test.questions.length - 1 ? 'disabled' : ''} class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-40">Next →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <aside class="lg:col-span-4">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm sticky top-20">
+              <h3 class="text-sm font-bold text-slate-900 mb-2">Question Palette (1–${test.questions.length})</h3>
+              <div class="flex flex-wrap gap-1.5 mb-3 text-[11px]">
+                <button onclick="appState.paletteFilter='all'; render();" class="px-2 py-1 rounded-md ${appState.paletteFilter === 'all' ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-600'}">All (${test.questions.length})</button>
+                <button onclick="appState.paletteFilter='answered'; render();" class="px-2 py-1 rounded-md ${appState.paletteFilter === 'answered' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}">Done (${answeredCount})</button>
+                <button onclick="appState.paletteFilter='unanswered'; render();" class="px-2 py-1 rounded-md ${appState.paletteFilter === 'unanswered' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'}">Left (${test.questions.length - answeredCount})</button>
+                <button onclick="appState.paletteFilter='marked'; render();" class="px-2 py-1 rounded-md ${appState.paletteFilter === 'marked' ? 'bg-amber-500 text-white' : 'bg-slate-100 text-slate-600'}">Review (${markedCount})</button>
+              </div>
+              <div class="palette-grid grid grid-cols-5 sm:grid-cols-10 lg:grid-cols-5 gap-1.5 max-h-[380px] overflow-y-auto pr-1">
+                ${paletteButtons}
+              </div>
+            </div>
+          </aside>
+        </div>
+      `;
+    }
+
+    function renderResultView() {
+      const r = appState.activeResult;
+      if (!r) return '';
+
+      const filtered = r.breakdown.map((b, i) => ({ ...b, num: i + 1 })).filter(b => {
+        if (appState.resultFilter === 'correct') return b.userAnswer === b.correctAnswer;
+        if (appState.resultFilter === 'wrong') return b.userAnswer && b.userAnswer !== b.correctAnswer;
+        if (appState.resultFilter === 'unanswered') return !b.userAnswer;
+        return true;
+      });
+
+      const items = filtered.map(b => {
+        const isCorrect = b.userAnswer === b.correctAnswer;
+        const statusBadge = !b.userAnswer
+          ? '<span class="text-xs font-semibold px-2 py-0.5 rounded bg-slate-200 text-slate-700">Unanswered</span>'
+          : isCorrect
+            ? '<span class="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">✓ Correct</span>'
+            : '<span class="text-xs font-semibold px-2 py-0.5 rounded bg-red-100 text-red-700">✗ Wrong</span>';
+
+        const opts = b.options.map((o, oi) => {
+          const lbl = OPTION_LABELS[oi];
+          let cls = 'border-slate-200 bg-slate-50 text-slate-700';
+          if (lbl === b.correctAnswer) cls = 'border-emerald-500 bg-emerald-50 text-emerald-900 font-semibold';
+          else if (lbl === b.userAnswer && !isCorrect) cls = 'border-red-400 bg-red-50 text-red-800';
+          return `<div class="px-3 py-2 rounded-lg border text-xs ${cls}">${lbl}. ${escapeHtml(o)} ${lbl === b.correctAnswer ? '✓' : (lbl === b.userAnswer ? ' (Your Choice)' : '')}</div>`;
+        }).join('');
+
+        return `
+          <div class="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <p class="text-sm font-semibold text-slate-900">Q${b.num}. ${escapeHtml(b.question)}</p>
+              ${statusBadge}
+            </div>
+            <div class="grid sm:grid-cols-2 gap-2">${opts}</div>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        <div class="max-w-4xl mx-auto space-y-5">
+          <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Test Completed</p>
+                <h2 class="text-2xl font-bold text-slate-900 mt-0.5">${escapeHtml(r.testTitle)}</h2>
+                <p class="text-sm text-slate-600">Student: <b>${escapeHtml(r.studentName)}</b> • ${escapeHtml(r.date)}</p>
+              </div>
+              <span class="px-4 py-1.5 rounded-full text-sm font-bold ${r.passed ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}">
+                ${r.percentage}% — ${r.passed ? 'PASS' : 'FAIL'}
+              </span>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
+              <div class="p-3 rounded-xl bg-slate-50 text-center">
+                <p class="text-xs text-slate-500">Total</p>
+                <p class="text-xl font-bold text-slate-900">${r.total}</p>
+              </div>
+              <div class="p-3 rounded-xl bg-emerald-50 text-center">
+                <p class="text-xs text-emerald-700">Correct</p>
+                <p class="text-xl font-bold text-emerald-700">${r.correct}</p>
+              </div>
+              <div class="p-3 rounded-xl bg-red-50 text-center">
+                <p class="text-xs text-red-700">Wrong</p>
+                <p class="text-xl font-bold text-red-700">${r.incorrect}</p>
+              </div>
+              <div class="p-3 rounded-xl bg-amber-50 text-center">
+                <p class="text-xs text-amber-700">Unanswered</p>
+                <p class="text-xl font-bold text-amber-700">${r.unanswered}</p>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap gap-2 mt-5 pt-4 border-t border-slate-100">
+              <button onclick="startTest('${r.testId}')" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700">Retake This Test</button>
+              <button onclick="goHome()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-sm font-semibold hover:bg-slate-200">Choose Another Test</button>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-bold text-slate-900">Answer Review</h3>
+            <div class="flex gap-1.5 text-xs">
+              <button onclick="appState.resultFilter='all'; render();" class="px-3 py-1 rounded-lg ${appState.resultFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}">All</button>
+              <button onclick="appState.resultFilter='correct'; render();" class="px-3 py-1 rounded-lg ${appState.resultFilter === 'correct' ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-200 text-slate-600'}">Correct</button>
+              <button onclick="appState.resultFilter='wrong'; render();" class="px-3 py-1 rounded-lg ${appState.resultFilter === 'wrong' ? 'bg-red-600 text-white' : 'bg-white border border-slate-200 text-slate-600'}">Wrong</button>
+              <button onclick="appState.resultFilter='unanswered'; render();" class="px-3 py-1 rounded-lg ${appState.resultFilter === 'unanswered' ? 'bg-amber-600 text-white' : 'bg-white border border-slate-200 text-slate-600'}">Unanswered</button>
+            </div>
+          </div>
+
+          <div class="space-y-3">${items}</div>
+        </div>
+      `;
+    }
+
+    function renderAdminView() {
+      const test = appState.tests.find(t => t.id === appState.selectedTestId) || appState.tests[0];
+      const testList = appState.tests.map(t => `
+        <button onclick="appState.selectedTestId='${t.id}'; render();" class="w-full text-left px-3 py-2.5 rounded-xl text-sm transition ${t.id === test?.id ? 'bg-indigo-600 text-white font-semibold' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">
+          <div>${escapeHtml(t.title)}</div>
+          <div class="text-[11px] opacity-80">${t.questions.length} questions</div>
+        </button>
+      `).join('');
+
+      let tabBody = '';
+      if (appState.adminTab === 'questions') {
+        const qList = (test?.questions || [])
+          .filter(q => !appState.searchQuery || q.question.toLowerCase().includes(appState.searchQuery.toLowerCase()))
+          .map((q, i) => `
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">${i + 1}. ${escapeHtml(q.question)}</p>
+                <p class="text-xs text-emerald-700 mt-1">Answer: <b>${q.answer}</b> — ${escapeHtml(q.options[OPTION_LABELS.indexOf(q.answer)] || '')}</p>
+              </div>
+              <button onclick="deleteQuestion('${test.id}', '${q.id}')" class="text-xs text-red-600 hover:underline shrink-0">Delete</button>
+            </div>
+          `).join('');
+
+        tabBody = `
+          <div class="space-y-4">
+            <div class="flex flex-wrap gap-2">
+              <input id="search-q" type="text" value="${escapeHtml(appState.searchQuery)}" oninput="appState.searchQuery=this.value; render();" placeholder="Search questions..." class="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-xl" />
+              <button onclick="publishTestToCloud('${test?.id}')" class="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 shadow-sm">
+                ☁ Publish Test to Cloud
+              </button>
+            </div>
+            <div class="max-h-96 overflow-y-auto space-y-2 pr-1">${qList || '<p class="text-sm text-slate-500">No questions found.</p>'}</div>
+          </div>
+        `;
+      } else if (appState.adminTab === 'bulk') {
+        tabBody = `
+          <div class="space-y-3">
+            <p class="text-xs text-slate-600">Paste a JSON array of questions (with <code>question</code>, <code>options</code>, and <code>answer</code>) to add them to <b>${escapeHtml(test?.title)}</b>:</p>
+            <textarea id="bulk-json" rows="8" placeholder='[{"question":"...","options":["A","B","C","D"],"answer":"A"}]' class="w-full p-3 font-mono text-xs border border-slate-300 rounded-xl"></textarea>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="importBulkQuestions()" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700">Import Questions</button>
+              <button onclick="publishTestToCloud('${test?.id}')" class="px-4 py-2 rounded-xl bg-sky-600 text-white text-sm font-semibold hover:bg-sky-700">☁ Publish Test to Cloud</button>
+            </div>
+          </div>
+        `;
+      } else {
+        const liveRows = appState.liveResults.map(r => `
+          <tr class="border-t border-slate-100 text-xs">
+            <td class="py-2 pr-2 font-medium">${escapeHtml(r.studentName)}</td>
+            <td class="py-2 pr-2">${escapeHtml(r.testTitle)}</td>
+            <td class="py-2 pr-2 font-bold text-emerald-700">${r.correct}/${r.total} (${escapeHtml(r.percentage)})</td>
+            <td class="py-2 pr-2"><span class="px-2 py-0.5 rounded font-semibold ${r.status === 'PASS' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}">${escapeHtml(r.status)}</span></td>
+            <td class="py-2 text-slate-500">${escapeHtml(r.date)}</td>
+          </tr>
+        `).join('');
+
+        tabBody = `
+          <div class="space-y-5">
+            <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+              <p class="text-sm font-bold text-emerald-900">Google Sheets Cloud Database</p>
+              <p class="text-xs text-emerald-800">Connected Apps Script URL (saves student results &amp; serves cloud tests):</p>
+              <div class="flex flex-wrap gap-2">
+                <input id="sheet-url-input" type="text" value="${escapeHtml(appState.sheetUrl)}" class="flex-1 min-w-[200px] px-3 py-1.5 text-xs border border-emerald-300 rounded-lg bg-white" />
+                <button onclick="saveSheetUrl()" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Save URL</button>
+                <button onclick="sendTestSheetRow()" class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-semibold">Send Test Row</button>
+              </div>
+            </div>
+
+            <div class="space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h4 class="text-sm font-bold text-slate-900">Live Online Student Results</h4>
+                <button onclick="loadLiveResultsFromSheet()" class="px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">
+                  ${appState.loadingLiveResults ? 'Loading...' : '↻ Load Live Results from Google Sheet'}
+                </button>
+              </div>
+              <div class="overflow-x-auto border border-slate-200 rounded-xl p-3 bg-slate-50">
+                <table class="w-full text-left">
+                  <thead>
+                    <tr class="text-xs text-slate-500 uppercase">
+                      <th class="pb-2">Student</th>
+                      <th class="pb-2">Test</th>
+                      <th class="pb-2">Score</th>
+                      <th class="pb-2">Status</th>
+                      <th class="pb-2">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody>${liveRows || '<tr><td colspan="5" class="py-4 text-xs text-slate-500">Click "Load Live Results from Google Sheet" above to view all online submissions.</td></tr>'}</tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="grid lg:grid-cols-12 gap-5">
+          <aside class="lg:col-span-3 space-y-3">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2">
+              <div class="flex items-center justify-between">
+                <h3 class="text-sm font-bold text-slate-900">Tests</h3>
+                <button onclick="loadCloudTests(false)" class="text-[11px] font-semibold text-sky-600 hover:underline">↻ Sync Cloud</button>
+              </div>
+              ${testList}
+              <button onclick="createNewTest()" class="w-full mt-2 py-2 rounded-xl border border-dashed border-indigo-400 text-indigo-600 text-xs font-semibold hover:bg-indigo-50">+ Create New Test</button>
+            </div>
+          </aside>
+
+          <section class="lg:col-span-9 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <h2 class="text-lg font-bold text-slate-900">${escapeHtml(test?.title || '')}</h2>
+              <div class="flex flex-wrap gap-1.5 text-xs">
+                <button onclick="appState.adminTab='questions'; render();" class="px-3 py-1.5 rounded-lg ${appState.adminTab === 'questions' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'}">Questions (${test?.questions.length || 0})</button>
+                <button onclick="appState.adminTab='bulk'; render();" class="px-3 py-1.5 rounded-lg ${appState.adminTab === 'bulk' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'}">Bulk Import</button>
+                <button onclick="appState.adminTab='results'; render();" class="px-3 py-1.5 rounded-lg ${appState.adminTab === 'results' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'}">Results &amp; Sheet</button>
+              </div>
+            </div>
+            ${tabBody}
+          </section>
+        </div>
+      `;
+    }
+
+    function deleteQuestion(testId, qId) {
+      const test = appState.tests.find(t => t.id === testId);
+      if (!test) return;
+      test.questions = test.questions.filter(q => q.id !== qId);
+      saveData();
+      render();
+      showToast('Question deleted. Click "Publish Test to Cloud" to update online.');
+    }
+
+    function createNewTest() {
+      const title = prompt('Enter new test title:');
+      if (!title || !title.trim()) return;
+      const t = { id: 'test-' + Date.now(), title: title.trim(), durationMinutes: 120, passPercentage: 40, questions: [] };
+      appState.tests.push(t);
+      appState.selectedTestId = t.id;
+      saveData();
+      render();
+      showToast('New test created! Add questions, then click "Publish Test to Cloud".');
+    }
+
+    function importBulkQuestions() {
+      const raw = document.getElementById('bulk-json')?.value || '';
+      const test = appState.tests.find(t => t.id === appState.selectedTestId);
+      if (!test) return;
+      try {
+        const arr = JSON.parse(raw);
+        if (!Array.isArray(arr)) throw new Error('Expected JSON array');
+        let added = 0;
+        arr.forEach(item => {
+          if (item.question && Array.isArray(item.options) && item.options.length === 4 && item.answer) {
+            test.questions.push({
+              id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+              question: String(item.question),
+              options: item.options.map(String),
+              answer: String(item.answer).toUpperCase().trim()
+            });
+            added++;
+          }
+        });
+        saveData();
+        render();
+        showToast(`Imported ${added} questions! Click "Publish Test to Cloud" to save online.`);
+      } catch (e) {
+        showToast('Invalid JSON format: ' + e.message, true);
+      }
+    }
+
+    function saveSheetUrl() {
+      appState.sheetUrl = (document.getElementById('sheet-url-input')?.value || '').trim();
+      saveData();
+      showToast('Google Sheet URL saved!');
+    }
+
+    function sendTestSheetRow() {
+      sendResultToGoogleSheet({
+        studentName: 'Test Student',
+        testTitle: 'QuizFlow Connection Test',
+        correct: 85,
+        incorrect: 10,
+        unanswered: 5,
+        total: 100,
+        percentage: 85,
+        passed: true
+      }).then(() => showToast('Test row sent! Check your Google Sheet.'));
+    }
+
+    // Boot & auto-sync cloud tests
+    loadData();
+    render();
+    loadCloudTests(true);
+  </script>
+
+</body></html>
